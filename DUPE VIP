@@ -1,0 +1,604 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local mouse = player:GetMouse()
+
+local UPWARD_SPEED = 52
+local COOLDOWN_TIME = 0.25
+local STEP_DELAY = 0.14
+
+local selectedItemName = nil
+local selectMode = false
+local isCollecting = false
+local cancelRequested = false
+
+local auraFolder = Instance.new("Folder")
+auraFolder.Name = "PurpleItemAuras"
+auraFolder.Parent = Workspace
+
+local function isOtherPlayerCharacter(instance)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character and instance:IsDescendantOf(plr.Character) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isOwnCharacter(instance)
+	return player.Character and instance:IsDescendantOf(player.Character)
+end
+
+local function getRootModelOrPart(hit)
+	if not hit then return nil end
+	local tool = hit:FindFirstAncestorOfClass("Tool")
+	if tool then return tool end
+	local model = hit:FindFirstAncestorOfClass("Model")
+	if model and model ~= Workspace and not model:FindFirstChildOfClass("Humanoid") then
+		return model
+	end
+	if hit:IsA("BasePart") and not hit.Locked then
+		return hit
+	end
+	return nil
+end
+
+local function getTargetPart(obj)
+	if not obj or not obj.Parent then return nil end
+	if obj:IsA("BasePart") then return obj end
+	if obj:IsA("Tool") then
+		return obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart")
+	end
+	if obj:IsA("Model") then
+		return obj.PrimaryPart or obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart")
+	end
+	return nil
+end
+
+local function clearAuras()
+	for _, child in ipairs(auraFolder:GetChildren()) do
+		child:Destroy()
+	end
+end
+
+local function createAuraOnTarget(targetObj)
+	if not targetObj or not targetObj.Parent then return end
+	local hl = Instance.new("Highlight")
+	hl.Adornee = targetObj
+	hl.FillColor = Color3.fromRGB(185, 95, 255)
+	hl.FillTransparency = 0.42
+	hl.OutlineColor = Color3.fromRGB(245, 210, 255)
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = auraFolder
+end
+
+local function findMatchingTargets(itemName)
+	local targets = {}
+	if not itemName then return targets end
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj ~= auraFolder and not obj:IsDescendantOf(auraFolder) then
+			if obj.Name == itemName and (obj:IsA("Tool") or obj:IsA("Model") or obj:IsA("BasePart")) then
+				if not isOwnCharacter(obj) and not isOtherPlayerCharacter(obj) then
+					local part = getTargetPart(obj)
+					if part then
+						table.insert(targets, obj)
+					end
+				end
+			end
+		end
+	end
+	return targets
+end
+
+local function refreshAuras()
+	clearAuras()
+	if not selectedItemName then return end
+	local list = findMatchingTargets(selectedItemName)
+	for _, item in ipairs(list) do
+		createAuraOnTarget(item)
+	end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "PurpleBubbleHopGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local loaderFrame = Instance.new("Frame")
+loaderFrame.Name = "LoaderFrame"
+loaderFrame.Size = UDim2.new(0, 270, 0, 96)
+loaderFrame.Position = UDim2.new(0.5, -135, 0.5, -48)
+loaderFrame.BackgroundColor3 = Color3.fromRGB(28, 12, 48)
+loaderFrame.BorderSizePixel = 0
+loaderFrame.Parent = screenGui
+
+local loaderCorner = Instance.new("UICorner")
+loaderCorner.CornerRadius = UDim.new(0, 16)
+loaderCorner.Parent = loaderFrame
+
+local loaderStroke = Instance.new("UIStroke")
+loaderStroke.Color = Color3.fromRGB(195, 115, 255)
+loaderStroke.Thickness = 2
+loaderStroke.Parent = loaderFrame
+
+local loaderText = Instance.new("TextLabel")
+loaderText.Size = UDim2.new(1, -20, 0, 36)
+loaderText.Position = UDim2.new(0, 10, 0, 14)
+loaderText.BackgroundTransparency = 1
+loaderText.TextColor3 = Color3.fromRGB(245, 230, 255)
+loaderText.Font = Enum.Font.GothamBold
+loaderText.TextSize = 15
+loaderText.Text = "Loading System... 0%"
+loaderText.Parent = loaderFrame
+
+local barBg = Instance.new("Frame")
+barBg.Size = UDim2.new(1, -32, 0, 12)
+barBg.Position = UDim2.new(0, 16, 0, 60)
+barBg.BackgroundColor3 = Color3.fromRGB(16, 7, 28)
+barBg.BorderSizePixel = 0
+barBg.Parent = loaderFrame
+
+local barBgCorner = Instance.new("UICorner")
+barBgCorner.CornerRadius = UDim.new(1, 0)
+barBgCorner.Parent = barBg
+
+local barFill = Instance.new("Frame")
+barFill.Size = UDim2.new(0, 0, 1, 0)
+barFill.BackgroundColor3 = Color3.fromRGB(175, 80, 255)
+barFill.BorderSizePixel = 0
+barFill.Parent = barBg
+
+local barFillCorner = Instance.new("UICorner")
+barFillCorner.CornerRadius = UDim.new(1, 0)
+barFillCorner.Parent = barFill
+
+local mainPanel = Instance.new("Frame")
+mainPanel.Name = "MainPanel"
+mainPanel.Size = UDim2.new(0, 236, 0, 274)
+mainPanel.Position = UDim2.new(0.5, -118, 0.56, -137)
+mainPanel.BackgroundColor3 = Color3.fromRGB(24, 10, 42)
+mainPanel.BackgroundTransparency = 0.08
+mainPanel.BorderSizePixel = 0
+mainPanel.Active = true
+mainPanel.Visible = false
+mainPanel.Parent = screenGui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 18)
+panelCorner.Parent = mainPanel
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(190, 115, 255)
+panelStroke.Thickness = 2
+panelStroke.Parent = mainPanel
+
+local panelGradient = Instance.new("UIGradient")
+panelGradient.Color = ColorSequence.new{
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(48, 18, 86)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(20, 9, 36))
+}
+panelGradient.Rotation = 90
+panelGradient.Parent = mainPanel
+
+local headerBar = Instance.new("Frame")
+headerBar.Name = "HeaderBar"
+headerBar.Size = UDim2.new(1, 0, 0, 38)
+headerBar.Position = UDim2.new(0, 0, 0, 0)
+headerBar.BackgroundColor3 = Color3.fromRGB(65, 25, 115)
+headerBar.BackgroundTransparency = 0.25
+headerBar.BorderSizePixel = 0
+headerBar.Active = true
+headerBar.Parent = mainPanel
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 18)
+headerCorner.Parent = headerBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -78, 1, 0)
+titleLabel.Position = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextColor3 = Color3.fromRGB(248, 235, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Text = "AURA HOP // DRAG"
+titleLabel.Parent = headerBar
+
+local minButton = Instance.new("TextButton")
+minButton.Name = "MinButton"
+minButton.Size = UDim2.new(0, 26, 0, 26)
+minButton.Position = UDim2.new(1, -62, 0.5, -13)
+minButton.BackgroundColor3 = Color3.fromRGB(120, 50, 200)
+minButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+minButton.Font = Enum.Font.GothamBold
+minButton.TextSize = 15
+minButton.Text = "-"
+minButton.BorderSizePixel = 0
+minButton.Parent = headerBar
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 8)
+minCorner.Parent = minButton
+
+local cancelTopButton = Instance.new("TextButton")
+cancelTopButton.Name = "CancelTopButton"
+cancelTopButton.Size = UDim2.new(0, 26, 0, 26)
+cancelTopButton.Position = UDim2.new(1, -32, 0.5, -13)
+cancelTopButton.BackgroundColor3 = Color3.fromRGB(175, 45, 110)
+cancelTopButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+cancelTopButton.Font = Enum.Font.GothamBold
+cancelTopButton.TextSize = 13
+cancelTopButton.Text = "X"
+cancelTopButton.BorderSizePixel = 0
+cancelTopButton.Parent = headerBar
+
+local cancelTopCorner = Instance.new("UICorner")
+cancelTopCorner.CornerRadius = UDim.new(0, 8)
+cancelTopCorner.Parent = cancelTopButton
+
+local bodyContainer = Instance.new("Frame")
+bodyContainer.Name = "BodyContainer"
+bodyContainer.Size = UDim2.new(1, -24, 1, -50)
+bodyContainer.Position = UDim2.new(0, 12, 0, 44)
+bodyContainer.BackgroundTransparency = 1
+bodyContainer.Parent = mainPanel
+
+local function createPurpleButton(name, text, posY, baseColor)
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.new(1, 0, 0, 44)
+	btn.Position = UDim2.new(0, 0, 0, posY)
+	btn.BackgroundColor3 = baseColor or Color3.fromRGB(115, 45, 195)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.Text = text
+	btn.BorderSizePixel = 0
+	btn.ClipsDescendants = true
+	btn.AutoButtonColor = false
+	btn.Parent = bodyContainer
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 12)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(210, 150, 255)
+	stroke.Thickness = 1.5
+	stroke.Parent = btn
+
+	local grad = Instance.new("UIGradient")
+	grad.Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(185, 155, 225))
+	}
+	grad.Rotation = 90
+	grad.Parent = btn
+
+	return btn
+end
+
+local hopButton = createPurpleButton("HopButton", "fake jump", 0, Color3.fromRGB(120, 48, 205))
+local selectModeButton = createPurpleButton("SelectButton", "tap item: OFF", 54, Color3.fromRGB(105, 40, 185))
+local collectButton = createPurpleButton("CollectButton", "collect all (step)", 108, Color3.fromRGB(135, 55, 220))
+local cancelButton = createPurpleButton("CancelButton", "cancel / clear aura", 162, Color3.fromRGB(155, 38, 105))
+
+local function spawnBubble(targetButton)
+	if not targetButton or not targetButton.Parent or not mainPanel.Visible or not bodyContainer.Visible then return end
+
+	local sizePx = math.random(7, 15)
+	local startX = math.random(10, math.max(12, targetButton.AbsoluteSize.X - 10))
+	local driftX = math.random(-14, 14)
+
+	local bubble = Instance.new("Frame")
+	bubble.Size = UDim2.fromOffset(sizePx, sizePx)
+	bubble.Position = UDim2.fromOffset(startX, targetButton.AbsoluteSize.Y + sizePx)
+	bubble.BackgroundColor3 = Color3.fromRGB(230, 190, 255)
+	bubble.BackgroundTransparency = math.random(35, 65) / 100
+	bubble.BorderSizePixel = 0
+	bubble.ZIndex = targetButton.ZIndex + 1
+	bubble.Parent = targetButton
+
+	local bCorner = Instance.new("UICorner")
+	bCorner.CornerRadius = UDim.new(1, 0)
+	bCorner.Parent = bubble
+
+	local bStroke = Instance.new("UIStroke")
+	bStroke.Color = Color3.fromRGB(255, 240, 255)
+	bStroke.Thickness = 1
+	bStroke.Transparency = 0.4
+	bStroke.Parent = bubble
+
+	local duration = math.random(12, 22) / 10
+	local targetPos = UDim2.fromOffset(startX + driftX, -sizePx - 6)
+
+	local tween = TweenService:Create(
+		bubble,
+		TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
+		{
+			Position = targetPos,
+			BackgroundTransparency = 1
+		}
+	)
+
+	tween:Play()
+	tween.Completed:Connect(function()
+		bubble:Destroy()
+	end)
+end
+
+task.spawn(function()
+	while screenGui.Parent do
+		spawnBubble(hopButton)
+		spawnBubble(selectModeButton)
+		spawnBubble(collectButton)
+		spawnBubble(cancelButton)
+		task.wait(0.2)
+	end
+end)
+
+local function animatePress(btn, origY)
+	TweenService:Create(btn, TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = UDim2.new(1, -6, 0, 40),
+		Position = UDim2.new(0, 3, 0, origY + 2)
+	}):Play()
+
+	task.delay(0.07, function()
+		TweenService:Create(btn, TweenInfo.new(0.13, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Size = UDim2.new(1, 0, 0, 44),
+			Position = UDim2.new(0, 0, 0, origY)
+		}):Play()
+	end)
+end
+
+local dragging = false
+local dragInput = nil
+local dragStart = nil
+local startPos = nil
+
+local function updateDrag(input)
+	local delta = input.Position - dragStart
+	mainPanel.Position = UDim2.new(
+		startPos.X.Scale,
+		startPos.X.Offset + delta.X,
+		startPos.Y.Scale,
+		startPos.Y.Offset + delta.Y
+	)
+end
+
+headerBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainPanel.Position
+
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+headerBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		updateDrag(input)
+	end
+end)
+
+local minimized = false
+minButton.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	if minimized then
+		bodyContainer.Visible = false
+		minButton.Text = "+"
+		TweenService:Create(mainPanel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = UDim2.new(0, 236, 0, 38)
+		}):Play()
+	else
+		minButton.Text = "-"
+		local tween = TweenService:Create(mainPanel, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = UDim2.new(0, 236, 0, 274)
+		})
+		tween:Play()
+		tween.Completed:Connect(function()
+			if not minimized then
+				bodyContainer.Visible = true
+			end
+		end)
+	end
+end)
+
+local function cancelAction()
+	cancelRequested = true
+	selectMode = false
+	selectedItemName = nil
+	clearAuras()
+	selectModeButton.Text = "tap item: OFF"
+	selectModeButton.BackgroundColor3 = Color3.fromRGB(105, 40, 185)
+	collectButton.Text = "collect all (step)"
+	cancelButton.Text = "cancelled!"
+	task.delay(0.7, function()
+		if cancelButton and cancelButton.Parent then
+			cancelButton.Text = "cancel / clear aura"
+		end
+	end)
+end
+
+cancelButton.MouseButton1Click:Connect(function()
+	animatePress(cancelButton, 162)
+	cancelAction()
+end)
+
+cancelTopButton.MouseButton1Click:Connect(cancelAction)
+
+local cooldown = false
+local function smoothLift()
+	if cooldown then return end
+	cooldown = true
+	animatePress(hopButton, 0)
+
+	local character = player.Character
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+	if rootPart and humanoid and humanoid.Health > 0 then
+		local currentVel = rootPart.AssemblyLinearVelocity
+		rootPart.AssemblyLinearVelocity = Vector3.new(currentVel.X, UPWARD_SPEED, currentVel.Z)
+	end
+
+	task.wait(COOLDOWN_TIME)
+	cooldown = false
+end
+
+local function triggerInteractions(targetObj, rootPart)
+	for _, desc in ipairs(targetObj:GetDescendants()) do
+		if cancelRequested then break end
+		if desc:IsA("ProximityPrompt") then
+			pcall(function()
+				fireproximityprompt(desc)
+			end)
+		elseif desc:IsA("ClickDetector") then
+			pcall(function()
+				fireclickdetector(desc)
+			end)
+		elseif desc:IsA("TouchTransmitter") and desc.Parent and desc.Parent:IsA("BasePart") then
+			pcall(function()
+				firetouchinterest(rootPart, desc.Parent, 0)
+				firetouchinterest(rootPart, desc.Parent, 1)
+			end)
+		end
+	end
+end
+
+local function warpCollectTargets(targetList)
+	if isCollecting or #targetList == 0 then return end
+	isCollecting = true
+	cancelRequested = false
+
+	local character = player.Character
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+	if not (rootPart and humanoid and humanoid.Health > 0) then
+		isCollecting = false
+		return
+	end
+
+	local savedCFrame = rootPart.CFrame
+
+	for i, item in ipairs(targetList) do
+		if cancelRequested then break end
+		if item and item.Parent and not isOwnCharacter(item) and not isOtherPlayerCharacter(item) then
+			local part = getTargetPart(item)
+			if part then
+				collectButton.Text = string.format("collecting %d/%d...", i, #targetList)
+				rootPart.CFrame = part.CFrame + Vector3.new(0, 2.5, 0)
+				rootPart.AssemblyLinearVelocity = Vector3.zero
+				task.wait(0.05)
+				triggerInteractions(item, rootPart)
+				task.wait(STEP_DELAY)
+			end
+		end
+	end
+
+	rootPart.CFrame = savedCFrame
+	rootPart.AssemblyLinearVelocity = Vector3.zero
+	refreshAuras()
+
+	if cancelRequested then
+		collectButton.Text = "stopped & returned"
+	else
+		collectButton.Text = "done & returned!"
+	end
+	task.wait(0.8)
+	collectButton.Text = "collect all (step)"
+	isCollecting = false
+end
+
+selectModeButton.MouseButton1Click:Connect(function()
+	animatePress(selectModeButton, 54)
+	selectMode = not selectMode
+	if selectMode then
+		selectModeButton.Text = "tap item: ON"
+		selectModeButton.BackgroundColor3 = Color3.fromRGB(165, 65, 245)
+	else
+		selectModeButton.Text = "tap item: OFF"
+		selectModeButton.BackgroundColor3 = Color3.fromRGB(105, 40, 185)
+	end
+end)
+
+collectButton.MouseButton1Click:Connect(function()
+	animatePress(collectButton, 108)
+	if not selectedItemName then
+		collectButton.Text = "tap an item first"
+		task.wait(0.9)
+		collectButton.Text = "collect all (step)"
+		return
+	end
+	local list = findMatchingTargets(selectedItemName)
+	warpCollectTargets(list)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed or isCollecting then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local target = mouse.Target
+		if not target then return end
+
+		local itemObj = getRootModelOrPart(target)
+		if not itemObj or isOwnCharacter(itemObj) or isOtherPlayerCharacter(itemObj) then return end
+
+		if selectedItemName and itemObj.Name == selectedItemName then
+			local list = findMatchingTargets(selectedItemName)
+			warpCollectTargets(list)
+			return
+		end
+
+		if selectMode then
+			selectedItemName = itemObj.Name
+			selectMode = false
+			selectModeButton.Text = "locked: " .. selectedItemName
+			selectModeButton.BackgroundColor3 = Color3.fromRGB(105, 40, 185)
+			refreshAuras()
+		end
+	end
+end)
+
+hopButton.MouseButton1Click:Connect(smoothLift)
+
+task.spawn(function()
+	local loadTime = 4
+	local startTime = tick()
+
+	while true do
+		local elapsed = tick() - startTime
+		local alpha = math.clamp(elapsed / loadTime, 0, 1)
+		barFill.Size = UDim2.new(alpha, 0, 1, 0)
+		loaderText.Text = string.format("Loading System... %d%%", math.floor(alpha * 100))
+
+		if alpha >= 1 then
+			break
+		end
+		RunService.RenderStepped:Wait()
+	end
+
+	TweenService:Create(loaderFrame, TweenInfo.new(0.25), {BackgroundTransparency = 1}):Play()
+	task.wait(0.25)
+	loaderFrame:Destroy()
+	mainPanel.Visible = true
+end)
